@@ -1,12 +1,15 @@
-use std::path::{Path, PathBuf};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Instant,
+};
 
-use crate::ui;
+use crate::ui::{self, slint::PageChange};
 
-use super::{CoreManager, Stage, DIR_SDCARD};
-
-/// Maximum number of files to show at once.
-/// TODO: save memory and increase this limit (or avoid altogether)
-const FILE_LIST_MAX: usize = 100;
+use super::{
+    file_page::{FileEntry, FilePage, PagePosition},
+    CoreManager, Stage, DIR_SDCARD,
+};
 
 impl CoreManager {
     pub(super) fn next_file_select(&mut self) {
@@ -46,17 +49,18 @@ impl CoreManager {
         let last_dir = last_path.and_then(|p| p.parent());
 
         // Use the last path, or the last dir, or finally the root path.
-        let (initial_path, initial_dir) = match (last_path, last_dir) {
-            (Some(file), Some(parent)) if file.is_file() => (file, parent),
-            (_, Some(parent)) if parent.is_dir() => (parent, parent),
-            _ => (Path::new(DIR_SDCARD), Path::new(DIR_SDCARD)),
+        let (directory, selected) = match (last_path, last_dir) {
+            (Some(file), Some(parent)) if file.is_file() => (parent, file_entry(file, false)),
+            (_, Some(parent)) if parent.is_dir() => (parent, None),
+            _ => (Path::new(DIR_SDCARD), None),
         };
+        let directory = directory.to_path_buf();
 
         ui::send(ui::Message::CoreFileSelectBegin {
             label: file.label.to_string(),
-            path: initial_path.to_path_buf(),
+            directory: directory.clone(),
         });
-        self.send_core_file_list(initial_dir);
+        self.open_file_directory(directory, selected);
     }
 
     /// Called when a file has been selected for the core.
@@ -83,7 +87,13 @@ impl CoreManager {
 
             self.next_file_select();
         } else if path.is_dir() {
-            self.send_core_file_list(&path);
+            // Highlight the directory we're just leaving.
+            let selected = if self.file_directory.parent() == Some(&path) {
+                file_entry(&self.file_directory, true)
+            } else {
+                None
+            };
+            self.open_file_directory(path, selected);
         }
     }
 
@@ -97,29 +107,66 @@ impl CoreManager {
         self.reset_state();
     }
 
-    fn send_core_file_list(&self, path: &Path) {
-        let files = match self.list_core_files(path) {
-            Ok(files) => files,
+    pub fn change_file_page(&mut self, change: PageChange) {
+        let current = self.file_page.clone();
+        let position = match change {
+            PageChange::Next if current.index + 1 < current.count => PagePosition::After(&current),
+            PageChange::Next => PagePosition::First,
+            PageChange::Previous if current.index > 0 => PagePosition::Before(&current),
+            PageChange::Previous => PagePosition::Last,
+        };
+        let page = self.load_file_page(position);
+        let selected = match change {
+            PageChange::Next => 0,
+            PageChange::Previous => page.entries.len().saturating_sub(1),
+        };
+        self.send_file_page(page, selected);
+    }
+
+    fn open_file_directory(&mut self, directory: PathBuf, selected: Option<FileEntry>) {
+        self.file_directory = directory;
+        let page = self.load_file_page(match &selected {
+            Some(entry) => PagePosition::Containing(entry),
+            None => PagePosition::First,
+        });
+        let selected = selected
+            .and_then(|entry| page.entries.iter().position(|e| *e == entry))
+            .unwrap_or(0);
+        self.send_file_page(page, selected);
+    }
+
+    fn send_file_page(&mut self, page: FilePage, selected: usize) {
+        self.file_page = Arc::new(page);
+        ui::send(ui::Message::CoreFileSelectList {
+            page: self.file_page.clone(),
+            selected,
+        });
+    }
+
+    fn load_file_page(&self, position: PagePosition) -> FilePage {
+        let start_time = Instant::now();
+        match self.list_core_files(position) {
+            Ok(page) => {
+                log::info!(
+                    "Listed page {}/{} in {} ms",
+                    page.index + 1,
+                    page.count,
+                    start_time.elapsed().as_millis(),
+                );
+                page
+            }
             Err(e) => {
                 log::warn!("Error listing directory: {:?}", e);
                 ui::send(ui::Message::CoreFileSelectError(format!(
                     "Error listing directory:\n{}",
                     e,
                 )));
-                Vec::new()
+                FilePage::default()
             }
-        };
-        let truncated = files.len() >= FILE_LIST_MAX;
-        ui::send(ui::Message::CoreFileSelectList(files));
-        if truncated {
-            let message =
-                format!("More than {FILE_LIST_MAX} items in directory:\nsome items will be hidden");
-            ui::send(ui::Message::CoreFileSelectError(message));
         }
     }
 
-    /// Get the list of eligible files for the file select menu at the given directory
-    fn list_core_files(&self, path: &Path) -> std::io::Result<Vec<(String, bool)>> {
+    fn list_core_files(&self, position: PagePosition) -> std::io::Result<FilePage> {
         // Assumes we're in a valid file selection stage.
         let file_index = match self.stage {
             Stage::LoadSelectFile(i) => i,
@@ -138,9 +185,8 @@ impl CoreManager {
             })
             .collect::<arrayvec::ArrayVec<_, 4>>();
 
-        let mut files = path
-            .read_dir()?
-            .filter_map(|e| {
+        let mut page = FilePage::load(position, || {
+            let files = self.file_directory.read_dir()?.filter_map(|e| {
                 let e = e.ok()?;
                 let name = e.file_name();
                 let name = name.to_str()?;
@@ -152,25 +198,27 @@ impl CoreManager {
                     return None;
                 }
 
-                Some((name.to_string(), kind))
-            })
-            .take(FILE_LIST_MAX)
-            .collect::<Vec<_>>();
-        files.sort_unstable_by(|f1, f2| {
-            // 1) Directories first
-            let directory_order = f1.1.is_file().cmp(&f2.1.is_file());
-            // 2) then naturally by filename
-            directory_order.then_with(|| natord::compare_ignore_case(&f1.0, &f2.0))
-        });
+                Some(FileEntry {
+                    name: name.to_string(),
+                    is_dir: kind.is_dir(),
+                })
+            });
+            Ok(files)
+        })?;
 
         // If this file is optional, make a "nope" entry.
-        let no_file = if self.core_info.as_ref().unwrap().files[file_index].optional {
-            Some((String::new(), false))
-        } else {
-            None
-        };
-        let files =
-            std::iter::chain(no_file, files.into_iter().map(|f| (f.0, f.1.is_dir()))).collect();
-        Ok(files)
+        if page.index == 0 && self.core_info.as_ref().unwrap().files[file_index].optional {
+            let no_file = FileEntry {
+                name: String::new(),
+                is_dir: false,
+            };
+            page.entries.insert(0, no_file);
+        }
+        Ok(page)
     }
+}
+
+fn file_entry(path: &Path, is_dir: bool) -> Option<FileEntry> {
+    let name = path.file_name()?.to_str()?.to_string();
+    Some(FileEntry { name, is_dir })
 }

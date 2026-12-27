@@ -7,6 +7,11 @@ export enum FileIcon {
     nope,
 }
 
+export enum PageChange {
+    next,
+    previous,
+}
+
 export struct FileListEntry {
     name: string,
     icon: FileIcon,
@@ -67,7 +72,12 @@ component FileListViewBase inherits ListView {
 
 export component FileListView inherits FileListViewBase {
     in property <bool> disabled: false;
+    in property <bool> has-pages: false;
     callback on-item-selected(/* selected-item */ int);
+    callback on-change-page(PageChange);
+
+    private property <bool> at-start: root.current-item <= 0;
+    private property <bool> at-end: root.current-item >= root.num-items - 1;
 
     forward-focus: i-focus-scope;
 
@@ -75,6 +85,12 @@ export component FileListView inherits FileListViewBase {
         key-pressed(event) => {
             if (disabled) {
                 return reject;
+            } else if (has-pages && at-start && (event.text == Key.UpArrow || event.text == "l")) {
+                root.on-change-page(PageChange.previous);
+                return accept;
+            } else if (has-pages && at-end && (event.text == Key.DownArrow || event.text == "r")) {
+                root.on-change-page(PageChange.next);
+                return accept;
             } else if (event.text == Key.UpArrow) {
                 root.select-up();
                 return accept;

@@ -2,6 +2,7 @@ use std::{
     cell::RefCell,
     path::{Path, PathBuf},
     rc::Rc,
+    sync::Arc,
     time::Duration,
 };
 
@@ -9,6 +10,7 @@ use super::super::slint::Backend;
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
 use crate::{
+    core::FilePage,
     device::Device,
     kvs,
     ui::slint::{CoreSubscreen, FileIcon, ScreenId},
@@ -20,23 +22,20 @@ use super::UiState;
 pub const BASE_DIR: &str = "/sdcard/";
 
 struct FileListModel {
-    data: Vec<(String, bool)>,
+    page: Arc<FilePage>,
 }
 
 impl Model for FileListModel {
     type Data = crate::ui::slint::FileListEntry;
 
     fn row_count(&self) -> usize {
-        self.data.len()
+        self.page.entries.len()
     }
 
     fn row_data(&self, row: usize) -> Option<Self::Data> {
-        if row >= self.data.len() {
-            return None;
-        }
-        let (name, is_dir) = &self.data[row];
+        let entry = self.page.entries.get(row)?;
 
-        if name.is_empty() {
+        if entry.name.is_empty() {
             return Some(crate::ui::slint::FileListEntry {
                 name: SharedString::from("[No Selection]"),
                 icon: FileIcon::Nope,
@@ -44,8 +43,8 @@ impl Model for FileListModel {
         }
 
         Some(crate::ui::slint::FileListEntry {
-            name: SharedString::from(name),
-            icon: if *is_dir {
+            name: SharedString::from(&entry.name),
+            icon: if entry.is_dir {
                 FileIcon::Folder
             } else {
                 FileIcon::Blank
@@ -94,6 +93,13 @@ impl UiState {
             state.cores_handle_file_select_selected(PathBuf::new(), "..");
         });
 
+        backend.on_core_file_select_change_page(move |change| {
+            let root = state.borrow().root.unwrap();
+            let backend = root.global::<Backend>();
+            backend.set_core_file_select_is_loading(true);
+            worker::send(worker::Message::CoreFilePageChanged(change));
+        });
+
         backend.on_core_file_select_cancel(move || {
             state
                 .borrow()
@@ -132,21 +138,8 @@ impl UiState {
         backend.set_core_list(list);
     }
 
-    pub fn cores_file_select_begin(&mut self, label: String, path: PathBuf) {
-        // `path` may be either a specific file (in which case
-        // that file should be selected), or a directory.
-        if path.is_file() {
-            self.core_file_select_filename =
-                path.file_name().unwrap().to_str().unwrap().to_string();
-            self.core_file_select_directory = {
-                let mut path = path;
-                path.pop();
-                path
-            };
-        } else {
-            self.core_file_select_filename.clear();
-            self.core_file_select_directory = path;
-        }
+    pub fn cores_file_select_begin(&mut self, label: String, directory: PathBuf) {
+        self.core_file_select_directory = directory;
 
         let root = self.root.unwrap();
         let backend = root.global::<Backend>();
@@ -154,22 +147,20 @@ impl UiState {
         backend.set_core_file_select_label(label.into());
         backend.set_core_file_select_list(slint::ModelRc::default());
         backend.set_core_file_select_index(-1);
+        backend.set_core_file_select_page_count(1);
         backend.set_core_file_select_is_loading(true);
         self.cores_file_select_update_path();
         backend.set_core_subscreen(CoreSubscreen::FileSelect);
     }
 
-    pub fn cores_file_select_list(&mut self, files: Vec<(String, bool)>) {
+    pub fn cores_file_select_list(&mut self, page: Arc<FilePage>, selected: usize) {
         // TODO: add .. (or do that in worker)
-
-        let selected = files
-            .iter()
-            .position(|(f, _)| *f == self.core_file_select_filename)
-            .unwrap_or(0);
 
         let root = self.root.unwrap();
         let backend = root.global::<Backend>();
-        let files = ModelRc::new(FileListModel { data: files });
+        backend.set_core_file_select_page(page.index as i32);
+        backend.set_core_file_select_page_count(page.count as i32);
+        let files = ModelRc::new(FileListModel { page });
         backend.set_core_file_select_list(files);
 
         {
@@ -214,14 +205,6 @@ impl UiState {
                 return;
             }
 
-            // Highlight the directory we're just leaving.
-            self.core_file_select_filename = self
-                .core_file_select_directory
-                .file_name()
-                .unwrap()
-                .to_str()
-                .unwrap()
-                .to_string();
             self.core_file_select_directory.pop();
             worker::send(worker::Message::CoreFileSelected(
                 self.core_file_select_directory.clone(),
@@ -230,7 +213,6 @@ impl UiState {
             worker::send(worker::Message::CoreFileSelected(PathBuf::new()));
         } else if path.is_dir() {
             log::info!("Entering subdirectory {}", filename);
-            self.core_file_select_filename.clear();
             self.core_file_select_directory.push(filename);
             worker::send(worker::Message::CoreFileSelected(
                 self.core_file_select_directory.clone(),

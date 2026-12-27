@@ -6,7 +6,7 @@ import {
     SettingType,
     SettingDatetime,
 } from "screens/settings/types.slint";
-import { FileListEntry } from "components/file_list.slint";
+import { FileListEntry, PageChange } from "components/file_list.slint";
 import {
     CoreSubscreen,
     CoreListEntry,
@@ -101,6 +101,8 @@ export global Backend {
     in property <bool> core-file-select-is-loading: false;
     in-out property <string> core-file-select-error;
     in-out property <int> core-file-select-index: 0;
+    in property <int> core-file-select-page: 0;
+    in property <int> core-file-select-page-count: 1;
     in-out property <int> core-selected-index: 0;
     in-out property <string> core-error;
     in property <percent> core-progress: 0%;
@@ -128,6 +130,7 @@ export global Backend {
     callback core-run(string);
     callback core-file-select-selected(int);
     callback core-file-select-up();
+    callback core-file-select-change-page(PageChange);
     callback core-file-select-cancel();
 
     callback screen-enter(ScreenId);

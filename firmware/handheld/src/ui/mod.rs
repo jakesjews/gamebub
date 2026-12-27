@@ -9,7 +9,7 @@ use buttons::ButtonEvent;
 pub use buttons::{Button, ButtonMap};
 use static_cell::{ConstStaticCell, StaticCell};
 use std::path::PathBuf;
-use std::sync::{mpsc, OnceLock};
+use std::sync::{mpsc, Arc, OnceLock};
 use std::time::Duration;
 use std::{
     cell::{Cell, RefCell},
@@ -83,9 +83,12 @@ pub enum Message {
     /// Core info listing
     CoreList(Vec<crate::core::CoreListEntry>),
     /// Open core file selection screen
-    CoreFileSelectBegin { label: String, path: PathBuf },
+    CoreFileSelectBegin { label: String, directory: PathBuf },
     /// Update core file selection list
-    CoreFileSelectList(Vec<(String, bool)>),
+    CoreFileSelectList {
+        page: Arc<crate::core::FilePage>,
+        selected: usize,
+    },
     /// Core file select error
     CoreFileSelectError(String),
     /// Core load error
@@ -441,11 +444,14 @@ impl UI {
             Message::CoreList(list) => {
                 self.state.borrow_mut().cores_list(list);
             }
-            Message::CoreFileSelectBegin { label, path } => {
-                self.state.borrow_mut().cores_file_select_begin(label, path);
+            Message::CoreFileSelectBegin { label, directory } => {
+                let mut state = self.state.borrow_mut();
+                state.cores_file_select_begin(label, directory);
             }
-            Message::CoreFileSelectList(files) => {
-                self.state.borrow_mut().cores_file_select_list(files);
+            Message::CoreFileSelectList { page, selected } => {
+                self.state
+                    .borrow_mut()
+                    .cores_file_select_list(page, selected);
             }
             Message::CoreFileSelectError(error) => {
                 self.state.borrow_mut().cores_file_select_set_error(error);

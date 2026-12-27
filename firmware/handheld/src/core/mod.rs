@@ -2,7 +2,7 @@ use std::{
     fs::File,
     io::BufReader,
     path::PathBuf,
-    sync::{LazyLock, Mutex, MutexGuard},
+    sync::{Arc, LazyLock, Mutex, MutexGuard},
     time::Duration,
 };
 
@@ -14,6 +14,7 @@ use crate::{
 };
 
 pub use error::*;
+pub use file_page::FilePage;
 pub use files_on_demand::OnDemandFile;
 pub use handler::CoreHandler;
 use handler::CoreHandlerImpl;
@@ -23,6 +24,7 @@ use settings::CoreSettings;
 
 mod command;
 mod error;
+mod file_page;
 mod file_selection;
 mod files;
 mod files_on_demand;
@@ -49,6 +51,8 @@ pub struct CoreManager {
     core_handler: CoreHandlerImpl,
     core_settings: Option<CoreSettings>,
     selected_files: Vec<Option<PathBuf>>,
+    file_directory: PathBuf,
+    file_page: Arc<FilePage>,
     /// The currently open on-demand file, if any.
     open_on_demand_file: Option<OnDemandFile>,
     run_cartridge: bool,
@@ -75,6 +79,8 @@ impl CoreManager {
             core_handler: CoreHandlerImpl::None,
             core_settings: None,
             selected_files: Vec::new(),
+            file_directory: PathBuf::new(),
+            file_page: Arc::default(),
             open_on_demand_file: None,
             run_cartridge: false,
         }
@@ -225,6 +231,7 @@ impl CoreManager {
         self.stage = Stage::Idle;
         self.run_cartridge = false;
         self.selected_files.clear();
+        self.file_page = Arc::default();
         self.open_on_demand_file = None;
 
         InputManager::lock().clear_core_runtime_info();

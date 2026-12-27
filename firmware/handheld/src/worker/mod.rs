@@ -8,6 +8,7 @@ use crate::device::drivers::fpga;
 use crate::device::Device;
 
 use crate::input::{GamepadId, InputManager, InputState};
+use crate::ui::slint::PageChange;
 use crate::{kvs, ui};
 
 #[derive(Debug)]
@@ -26,7 +27,10 @@ pub enum Message {
     /// The handheld has undocked
     DockEnd,
     /// A gamepad connected
-    GamepadConnected { id: GamepadId, has_analog: bool },
+    GamepadConnected {
+        id: GamepadId,
+        has_analog: bool,
+    },
     /// A gamepad disconnected
     GamepadDisconnected(GamepadId),
     /// Gamepad input event
@@ -51,12 +55,16 @@ pub enum Message {
     CoreFileSelected(PathBuf),
     /// Core file selection was cancelled.
     CoreFileCancelled,
+    CoreFilePageChanged(PageChange),
     /// Core focus changed
     CoreFocusChanged(bool),
     /// Load core settings
     CoreSettingsLoad,
     /// Core setting changed
-    CoreSettingChanged { id: u16, value: u32 },
+    CoreSettingChanged {
+        id: u16,
+        value: u32,
+    },
 }
 
 /// Send a message to the worker threads.
@@ -165,6 +173,7 @@ fn dispatch(message: Message) {
         Message::ResetCore => CoreManager::lock().reset_core(),
         Message::CoreFileSelected(file) => CoreManager::lock().handle_file_selected(file),
         Message::CoreFileCancelled => CoreManager::lock().cancel_file_select(),
+        Message::CoreFilePageChanged(change) => CoreManager::lock().change_file_page(change),
         Message::CoreFocusChanged(focused) => CoreManager::lock().focus_changed(focused),
         Message::CoreSettingsLoad => CoreManager::lock().ui_load_settings(),
         Message::CoreSettingChanged { id, value } => CoreManager::lock().setting_changed(id, value),

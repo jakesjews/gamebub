@@ -47,8 +47,18 @@ export component CoreFileSelect {
             height: 100%;
             spacing: 2px;
 
-            Text {
-                text: Backend.core-file-select-path;
+            HorizontalLayout {
+                spacing: 8px;
+
+                Text {
+                    horizontal-stretch: 1;
+                    text: Backend.core-file-select-path;
+                    overflow: elide;
+                }
+
+                Text {
+                    text: list.has-pages ? "Page \{Backend.core-file-select-page + 1}/\{Backend.core-file-select-page-count}" : "";
+                }
             }
 
             ListContainer {
@@ -60,9 +70,14 @@ export component CoreFileSelect {
                     model: Backend.core-file-select-list;
                     wrap: true;
                     disabled: Backend.core-file-select-is-loading || has-error;
+                    has-pages: Backend.core-file-select-page-count > 1;
                     on-item-selected(i) => {
                         Backend.core-file-select-index = i;
                         Backend.core-file-select-selected(i);
+                    }
+                    on-change-page(change) => {
+                        Backend.core-file-select-index = list.current-item;
+                        Backend.core-file-select-change-page(change);
                     }
                     current-item-changed(i) => {
                         // TODO
